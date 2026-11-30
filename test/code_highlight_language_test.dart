@@ -119,4 +119,120 @@ void main() {
     await awaitPaint(tester, () => colorOf(tester, 'class') == null);
     expect(colorOf(tester, '// c'), commentColor);
   });
+
+  Widget twoEditors(List<CodeLineEditingController> controllers) => MaterialApp(
+    home: Scaffold(
+      body: Column(
+        children: <Widget>[
+          for (final CodeLineEditingController controller in controllers)
+            SizedBox(
+              key: ObjectKey(controller),
+              width: 600,
+              height: 120,
+              child: CodeEditor(
+                controller: controller,
+                autofocus: false,
+                wordWrap: false,
+                style: CodeEditorStyle(
+                  fontSize: 13,
+                  fontFamily: 'monospace',
+                  codeTheme: CodeHighlightTheme(
+                    theme: palette,
+                    languageId: 'dart',
+                    grammars: grammars,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
+
+  /// The colour painted at [offset] on line 0 of the [index]th editor.
+  Color? colorAt(WidgetTester tester, int index, int offset) {
+    RenderObject? found;
+    void visit(RenderObject object) {
+      if (found != null) {
+        return;
+      }
+      if (object.runtimeType.toString() == '_CodeFieldRender') {
+        found = object;
+        return;
+      }
+      object.visitChildren(visit);
+    }
+
+    visit(tester.renderObject(find.byType(CodeEditor).at(index)));
+    final List<CodeLineRenderParagraph> paragraphs =
+        // ignore: avoid_dynamic_calls
+        (found! as dynamic).displayParagraphs as List<CodeLineRenderParagraph>;
+    // ignore: avoid_dynamic_calls
+    final TextSpan span =
+        (paragraphs.first.paragraph as dynamic).span as TextSpan;
+    int cursor = 0;
+    for (final InlineSpan child in span.children ?? const <InlineSpan>[]) {
+      final TextSpan run = child as TextSpan;
+      final int length = run.text?.length ?? 0;
+      if (offset < cursor + length) {
+        return run.style?.color;
+      }
+      cursor += length;
+    }
+    return null;
+  }
+
+  // The editors share one worker and one compiled query. Catches their
+  // documents sharing a tree too: the edit to the first would repaint the
+  // second with the first's spans.
+  testWidgets('two editors of one language highlight their own documents', (
+    WidgetTester tester,
+  ) async {
+    final CodeLineEditingController first = CodeLineEditingController.fromText(
+      'class A {}',
+    );
+    final CodeLineEditingController second = CodeLineEditingController.fromText(
+      '// note here',
+    );
+    addTearDown(first.dispose);
+    addTearDown(second.dispose);
+    await tester.pumpWidget(
+      twoEditors(<CodeLineEditingController>[first, second]),
+    );
+    await awaitPaint(
+      tester,
+      () =>
+          colorAt(tester, 0, 0) == keywordColor &&
+          colorAt(tester, 1, 0) == commentColor,
+    );
+
+    first.text = '// x class';
+    await tester.pump();
+    await awaitPaint(tester, () => colorAt(tester, 0, 0) == commentColor);
+
+    expect(colorAt(tester, 1, 0), commentColor);
+    expect(colorAt(tester, 1, 3), commentColor);
+  });
+
+  // Catches an editor's release freeing what the shared worker still needs
+  // for another: the survivor would never be coloured.
+  testWidgets('an editor closed before its first highlight leaves the other '
+      'coloured', (WidgetTester tester) async {
+    final CodeLineEditingController closed = CodeLineEditingController.fromText(
+      'class Gone {}',
+    );
+    final CodeLineEditingController kept = CodeLineEditingController.fromText(
+      'class Kept {}',
+    );
+    addTearDown(closed.dispose);
+    addTearDown(kept.dispose);
+    await tester.pumpWidget(
+      twoEditors(<CodeLineEditingController>[closed, kept]),
+    );
+
+    await tester.pumpWidget(twoEditors(<CodeLineEditingController>[kept]));
+    await awaitPaint(tester, () => colorAt(tester, 0, 0) == keywordColor);
+
+    expect(colorAt(tester, 0, 0), keywordColor);
+  });
 }

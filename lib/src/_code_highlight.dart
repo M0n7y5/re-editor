@@ -364,9 +364,22 @@ class _CodeHighlightEngine {
 
   CodeHighlightTheme? _theme;
 
+  /// This editor's key in its worker.
+  final int _editor = _nextEditor++;
+  static int _nextEditor = 0;
+
+  /// The grammar map this editor's worker was last sent: sent with the
+  /// editor's first request and again only when the theme brings another,
+  /// not with every request.
+  Map<String, Grammar>? _shipped;
+
   _CodeHighlightEngine(final CodeHighlightTheme? theme) {
     _theme = theme;
-    _tasker = _IsolateTasker<_HighlightPayload, _HighlightResults>('CodeHighlightEngine', _run);
+    // Two workers: a long first parse (a 100k-line file, about 700 ms) on
+    // one leaves the other free for the editors beside it.
+    _tasker = _IsolateTasker<_HighlightPayload, _HighlightResults>(
+        'CodeHighlightEngine', _run,
+        workers: 2);
   }
 
   // A null theme disables highlighting (the editor renders plain text).
@@ -375,6 +388,7 @@ class _CodeHighlightEngine {
   }
 
   void dispose() {
+    _tasker.run(_HighlightPayload.release(_editor), (_) {});
     _tasker.close();
   }
 
@@ -388,17 +402,34 @@ class _CodeHighlightEngine {
       callback(_HighlightResults.empty);
       return;
     }
+    final bool ship = !identical(grammars, _shipped);
+    _shipped = grammars;
     _tasker.run(
-      _HighlightPayload(
-          codes, firstLine, lastLine, languageId, grammar, grammars),
+      _HighlightPayload(_editor, codes, firstLine, lastLine, languageId,
+          ship ? grammars : null),
       callback,
     );
   }
 
   @pragma('vm:entry-point')
   static _HighlightResults _run(_HighlightPayload payload) {
-    final Highlighter highlighter = _isoHighlighters[payload.languageId] ??=
-        Highlighter(payload.grammar, grammars: payload.grammars);
+    final String? languageId = payload.languageId;
+    if (languageId == null) {
+      for (final Highlighter highlighter
+          in _isoEditors.remove(payload.editor)?.values ?? const <Highlighter>[]) {
+        highlighter.dispose();
+      }
+      return _HighlightResults.empty;
+    }
+    payload.grammars?.forEach(_register);
+    final Grammar? grammar = _isoGrammars[languageId];
+    if (grammar == null) {
+      return _HighlightResults.empty;
+    }
+    final Highlighter highlighter =
+        (_isoEditors[payload.editor] ??= <String, Highlighter>{})[languageId] ??=
+            Highlighter(grammar,
+                grammars: _isoGrammars, resources: _isoResources);
     final CodeLines? codes = payload.codes;
     if (codes != null) {
       highlighter.update(codes.asString(TextLineBreak.lf, false));
@@ -416,25 +447,51 @@ class _CodeHighlightEngine {
 
 class _HighlightPayload {
 
+  final int editor;
   final CodeLines? codes;
   final int firstLine;
   final int lastLine;
-  final String languageId;
-  final Grammar grammar;
-  /// Every grammar the editor knows, so [grammar]'s injections can resolve
-  /// the languages they name.
-  final Map<String, Grammar> grammars;
 
-  const _HighlightPayload(this.codes, this.firstLine, this.lastLine,
-      this.languageId, this.grammar, this.grammars);
+  /// Null asks the worker to free [editor]'s highlighters.
+  final String? languageId;
+
+  /// Every grammar the editor knows, so a grammar's injections can resolve
+  /// the languages they name. Null when the worker holds this map already.
+  final Map<String, Grammar>? grammars;
+
+  const _HighlightPayload(this.editor, this.codes, this.firstLine,
+      this.lastLine, this.languageId, this.grammars);
+
+  const _HighlightPayload.release(this.editor)
+      : codes = null,
+        firstLine = 0,
+        lastLine = 0,
+        languageId = null,
+        grammars = null;
 
 }
 
-/// The tree-sitter highlighters by language id, lazily created inside (and
-/// owned by) the highlight worker isolate. The engine keeps a single persistent
-/// worker, so each language's parser + compiled query are built once and
-/// reused across runs, including when the editor switches language and back.
-final Map<String, Highlighter> _isoHighlighters = <String, Highlighter>{};
+/// Inside a highlight worker isolate, shared by the editors it serves: each
+/// editor's tree-sitter highlighters by language id (its documents' trees),
+/// the grammars by language id, and one parser and compiled query set per
+/// grammar, so a query compiles once per worker, not once per editor mount.
+final Map<int, Map<String, Highlighter>> _isoEditors =
+    <int, Map<String, Highlighter>>{};
+final Map<String, Grammar> _isoGrammars = <String, Grammar>{};
+final HighlightResources _isoResources = HighlightResources();
+
+/// Keeps the grammar the worker holds for [id] when [grammar] is the same
+/// one sent again, so its compiled resources stay in use.
+void _register(String id, Grammar grammar) {
+  final Grammar? known = _isoGrammars[id];
+  if (known == null ||
+      known.id != grammar.id ||
+      known.language != grammar.language ||
+      known.highlightsScm != grammar.highlightsScm ||
+      known.injectionsScm != grammar.injectionsScm) {
+    _isoGrammars[id] = grammar;
+  }
+}
 
 /// Converts one line's [ranges] into a full-coverage [_HighlightResult]: gap
 /// nodes (no class) fill the unstyled stretches so the node values concatenate
