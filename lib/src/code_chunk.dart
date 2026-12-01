@@ -7,6 +7,12 @@ class CodeChunkController extends ValueNotifier<List<CodeChunk>> {
 
   late final _IsolateTasker<_CodeChunkAnalyzePayload, _CodeChunkAnalyzeResult> _tasker;
 
+  /// One analysis in flight at a time: on a 100k-line document one takes
+  /// about a second and each request copies the whole document on this
+  /// isolate, so the edits made meanwhile collapse into one rerun.
+  bool _analyzing = false;
+  bool _rerun = false;
+
   late bool _shouldNotUpdateChunks;
 
   CodeChunkController(CodeLineEditingController controller, this._analyzer) : super(const []) {
@@ -119,13 +125,41 @@ class CodeChunkController extends ValueNotifier<List<CodeChunk>> {
   }
 
   void _runChunkAnalyzeTask() {
+    if (_analyzing) {
+      _rerun = true;
+      return;
+    }
+    _analyzing = true;
     final CodeLines codeLines = _controller.codeLines;
     _tasker.run(_CodeChunkAnalyzePayload(_analyzer, codeLines), (result) {
+      if (_analyzed()) {
+        return;
+      }
       if (_controller.codeLines.equals(codeLines)) {
         value = result.chunks;
         _expandInvalidCollapsedChunks(result.invalidCollapsedChunkIndexes);
       }
+    }, onError: (Object error, StackTrace stackTrace) {
+      FlutterError.reportError(FlutterErrorDetails(
+        exception: error,
+        stack: stackTrace,
+        library: 're_editor',
+        context: ErrorDescription('while analysing code chunks'),
+      ));
+      _analyzed();
     });
+  }
+
+  /// Ends the analysis in flight and starts the one the edits made meanwhile
+  /// asked for, returning whether it did.
+  bool _analyzed() {
+    _analyzing = false;
+    if (!_rerun) {
+      return false;
+    }
+    _rerun = false;
+    _runChunkAnalyzeTask();
+    return true;
   }
 
   void _expandInvalidCollapsedChunks(List<int> indexes) {

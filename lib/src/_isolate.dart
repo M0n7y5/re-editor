@@ -24,7 +24,9 @@ class _IsolateTasker<Req, Res> {
            _SharedWorker._('$name-$i', runnable),
        ];
 
-  void run(Req req, IsolateCallback<Res> callback) {
+  /// [onError], when given, takes a failed task's error instead of the zone.
+  void run(Req req, IsolateCallback<Res> callback,
+      {void Function(Object error, StackTrace stackTrace)? onError}) {
     if (_closed) {
       return;
     }
@@ -35,6 +37,13 @@ class _IsolateTasker<Req, Res> {
       worker.run(req).then((Object? res) {
         if (!_closed) {
           callback(res as Res);
+        }
+      }, onError: (Object error, StackTrace stackTrace) {
+        if (onError == null) {
+          Error.throwWithStackTrace(error, stackTrace);
+        }
+        if (!_closed) {
+          onError(error, stackTrace);
         }
       }),
     );

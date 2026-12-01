@@ -1,3 +1,7 @@
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:re_editor/re_editor.dart';
 
@@ -932,5 +936,70 @@ void main() {
     });
 
   });
+
+  test('edits made during an analysis are analysed once, after it', () async {
+    final ReceivePort runs = ReceivePort();
+    int count = 0;
+    runs.listen((_) => count++);
+    final CodeLineEditingController editingController = CodeLineEditingController.fromText('{\n}');
+    final CodeChunkController controller = CodeChunkController(editingController, _SlowAnalyzer(runs.sendPort));
+    for (int i = 1; i <= 10; i++) {
+      editingController.text = '{\n${'\n' * i}}';
+    }
+    while (!listEquals(controller.value, const [CodeChunk(0, 11)])) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(count, 2);
+    controller.dispose();
+    runs.close();
+  });
+
+  test('an analysis that throws is reported and the edits made during it '
+      'are still analysed', () async {
+    final List<FlutterErrorDetails> reported = [];
+    final FlutterExceptionHandler? previous = FlutterError.onError;
+    FlutterError.onError = reported.add;
+    addTearDown(() => FlutterError.onError = previous);
+    final CodeLineEditingController editingController = CodeLineEditingController.fromText('{\n!\n}');
+    final CodeChunkController controller = CodeChunkController(editingController, const _ThrowingAnalyzer());
+    editingController.text = '{\n\n}';
+    while (!listEquals(controller.value, const [CodeChunk(0, 2)])) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(reported, hasLength(1));
+    controller.dispose();
+  });
+
+}
+
+/// Reports each run to [runs] and takes long enough for the test's edits to
+/// land while it runs.
+class _SlowAnalyzer implements CodeChunkAnalyzer {
+
+  const _SlowAnalyzer(this.runs);
+
+  final SendPort runs;
+
+  @override
+  List<CodeChunk> run(CodeLines codeLines) {
+    runs.send(null);
+    sleep(const Duration(milliseconds: 100));
+    return const DefaultCodeChunkAnalyzer().run(codeLines);
+  }
+
+}
+
+/// Throws on a document holding a `!`.
+class _ThrowingAnalyzer implements CodeChunkAnalyzer {
+
+  const _ThrowingAnalyzer();
+
+  @override
+  List<CodeChunk> run(CodeLines codeLines) {
+    if (codeLines.asString(TextLineBreak.lf).contains('!')) {
+      throw StateError('unparsable');
+    }
+    return const DefaultCodeChunkAnalyzer().run(codeLines);
+  }
 
 }
