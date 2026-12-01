@@ -388,8 +388,7 @@ class _CodeHighlightEngine {
   }
 
   void dispose() {
-    _tasker.run(_HighlightPayload.release(_editor), (_) {});
-    _tasker.close();
+    _tasker.close(_HighlightPayload.release(_editor));
   }
 
   void run(CodeLines? codes, int firstLine, int lastLine,

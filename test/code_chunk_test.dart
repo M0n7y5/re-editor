@@ -970,6 +970,29 @@ void main() {
     controller.dispose();
   });
 
+  test('a disposed controller\'s analysis that has not been sent never runs', () async {
+    final ReceivePort runs = ReceivePort();
+    int count = 0;
+    runs.listen((_) => count++);
+    // These two fill the worker: one running, one sent ahead.
+    final CodeChunkController running = CodeChunkController(
+      CodeLineEditingController.fromText('{\n}'), _SlowAnalyzer(runs.sendPort));
+    final CodeChunkController sentAhead = CodeChunkController(
+      CodeLineEditingController.fromText('{\n}'), _SlowAnalyzer(runs.sendPort));
+    CodeChunkController(
+      CodeLineEditingController.fromText('{\n\n}'), _SlowAnalyzer(runs.sendPort)).dispose();
+    final CodeChunkController kept = CodeChunkController(
+      CodeLineEditingController.fromText('{\n\n\n}'), _SlowAnalyzer(runs.sendPort));
+    while (!listEquals(kept.value, const [CodeChunk(0, 3)])) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(count, 3);
+    running.dispose();
+    sentAhead.dispose();
+    kept.dispose();
+    runs.close();
+  });
+
 }
 
 /// Reports each run to [runs] and takes long enough for the test's edits to

@@ -214,10 +214,12 @@ void main() {
     expect(colorAt(tester, 1, 3), commentColor);
   });
 
-  // Catches an editor's release freeing what the shared worker still needs
-  // for another: the survivor would never be coloured.
-  testWidgets('an editor closed before its first highlight leaves the other '
-      'coloured', (WidgetTester tester) async {
+  // Catches an editor's release disposing what another editor on the same
+  // worker still uses (its highlighter, or the shared parsers and queries):
+  // the survivor's next edit would never be coloured. The editors mount one
+  // after the other, so both take the first idle worker.
+  testWidgets('an editor released beside another leaves it highlighting its '
+      'edits', (WidgetTester tester) async {
     final CodeLineEditingController closed = CodeLineEditingController.fromText(
       'class Gone {}',
     );
@@ -226,13 +228,16 @@ void main() {
     );
     addTearDown(closed.dispose);
     addTearDown(kept.dispose);
+    await tester.pumpWidget(twoEditors(<CodeLineEditingController>[closed]));
+    await awaitPaint(tester, () => colorAt(tester, 0, 0) == keywordColor);
     await tester.pumpWidget(
       twoEditors(<CodeLineEditingController>[closed, kept]),
     );
+    await awaitPaint(tester, () => colorAt(tester, 1, 0) == keywordColor);
 
     await tester.pumpWidget(twoEditors(<CodeLineEditingController>[kept]));
-    await awaitPaint(tester, () => colorAt(tester, 0, 0) == keywordColor);
-
-    expect(colorAt(tester, 0, 0), keywordColor);
+    kept.text = '// kept';
+    await tester.pump();
+    await awaitPaint(tester, () => colorAt(tester, 0, 0) == commentColor);
   });
 }
